@@ -10,8 +10,10 @@ final class StoreOrder extends AggregateRoot
 {
     private function __construct(
         private readonly string $id,
+        private ?string $checkoutId,
         private string $stockId,
         private string $buyerId,
+        private ?string $sellerUserId,
         private float $quantityKg,
         private ?float $pricePerKg,
         private ?float $totalAmount,
@@ -26,6 +28,7 @@ final class StoreOrder extends AggregateRoot
         private ?\DateTimeImmutable $updatedAt = null,
     ) {}
 
+    /** A brand-new order awaiting payment. Records StoreOrderCreated. */
     public static function create(
         string $id,
         string $stockId,
@@ -39,15 +42,19 @@ final class StoreOrder extends AggregateRoot
         ?string $deliveryPhone = null,
         ?string $deliveryCity = null,
         ?string $deliveryNotes = null,
+        ?string $checkoutId = null,
+        ?string $sellerUserId = null,
     ): self {
         $order = new self(
             id: $id,
+            checkoutId: $checkoutId,
             stockId: $stockId,
             buyerId: $buyerId,
+            sellerUserId: $sellerUserId,
             quantityKg: $quantityKg,
             pricePerKg: $pricePerKg,
             totalAmount: $totalAmount,
-            status: StoreOrderStatus::PENDING,
+            status: StoreOrderStatus::PENDING_PAYMENT,
             notes: $notes,
             deliveryMethod: $deliveryMethod,
             deliveryAddress: $deliveryAddress,
@@ -62,46 +69,109 @@ final class StoreOrder extends AggregateRoot
         return $order;
     }
 
-    public function confirm(): void
+    /** Rebuild a persisted order exactly as stored — no events, no timestamp changes. */
+    public static function reconstitute(
+        string $id,
+        ?string $checkoutId,
+        string $stockId,
+        string $buyerId,
+        ?string $sellerUserId,
+        float $quantityKg,
+        ?float $pricePerKg,
+        ?float $totalAmount,
+        StoreOrderStatus $status,
+        ?string $notes,
+        ?string $deliveryMethod,
+        ?string $deliveryAddress,
+        ?string $deliveryPhone,
+        ?string $deliveryCity,
+        ?string $deliveryNotes,
+        \DateTimeImmutable $createdAt,
+        ?\DateTimeImmutable $updatedAt,
+    ): self {
+        return new self(
+            id: $id,
+            checkoutId: $checkoutId,
+            stockId: $stockId,
+            buyerId: $buyerId,
+            sellerUserId: $sellerUserId,
+            quantityKg: $quantityKg,
+            pricePerKg: $pricePerKg,
+            totalAmount: $totalAmount,
+            status: $status,
+            notes: $notes,
+            deliveryMethod: $deliveryMethod,
+            deliveryAddress: $deliveryAddress,
+            deliveryPhone: $deliveryPhone,
+            deliveryCity: $deliveryCity,
+            deliveryNotes: $deliveryNotes,
+            createdAt: $createdAt,
+            updatedAt: $updatedAt,
+        );
+    }
+
+    /**
+     * Move to a new status, enforcing the lifecycle.
+     *
+     * @throws \DomainException when the transition is not allowed
+     */
+    public function transitionTo(StoreOrderStatus $target): void
     {
-        $this->status = StoreOrderStatus::CONFIRMED;
+        if (!$this->status->canTransitionTo($target)) {
+            throw new \DomainException(sprintf(
+                'Cannot move an order from "%s" to "%s"',
+                $this->status->value,
+                $target->value,
+            ));
+        }
+
+        $this->status = $target;
         $this->updatedAt = new \DateTimeImmutable();
     }
 
-    public function farmerConfirm(): void
+    public function markPaid(): void
     {
-        $this->status = StoreOrderStatus::FARMER_CONFIRMED;
-        $this->updatedAt = new \DateTimeImmutable();
+        $this->transitionTo(StoreOrderStatus::PAID);
     }
 
     public function ship(): void
     {
-        $this->status = StoreOrderStatus::SHIPPED;
-        $this->updatedAt = new \DateTimeImmutable();
+        $this->transitionTo(StoreOrderStatus::SHIPPED);
     }
 
     public function deliver(): void
     {
-        $this->status = StoreOrderStatus::DELIVERED;
-        $this->updatedAt = new \DateTimeImmutable();
+        $this->transitionTo(StoreOrderStatus::DELIVERED);
     }
 
     public function complete(): void
     {
-        $this->status = StoreOrderStatus::COMPLETED;
-        $this->updatedAt = new \DateTimeImmutable();
+        $this->transitionTo(StoreOrderStatus::COMPLETED);
     }
 
     public function cancel(): void
     {
-        $this->status = StoreOrderStatus::CANCELLED;
-        $this->updatedAt = new \DateTimeImmutable();
+        $this->transitionTo(StoreOrderStatus::CANCELLED);
     }
 
-    // Getters
+    public function isSeller(string|int $userId): bool
+    {
+        return $this->sellerUserId !== null && (string) $this->sellerUserId === (string) $userId;
+    }
+
+    public function isBuyer(string|int $userId): bool
+    {
+        return (string) $this->buyerId === (string) $userId;
+    }
+
     public function getId(): string
     {
         return $this->id;
+    }
+
+    public function getCheckoutId(): ?string
+    {
+        return $this->checkoutId;
     }
 
     public function getStockId(): string
@@ -112,6 +182,11 @@ final class StoreOrder extends AggregateRoot
     public function getBuyerId(): string
     {
         return $this->buyerId;
+    }
+
+    public function getSellerUserId(): ?string
+    {
+        return $this->sellerUserId;
     }
 
     public function getQuantityKg(): float

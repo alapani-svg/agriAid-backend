@@ -14,6 +14,8 @@ use App\Warehouse\Presentation\Controllers\WarehouseSensorReadingController;
 use App\Warehouse\Presentation\Controllers\WarehouseGateLogController;
 use App\Receipt\Presentation\Controllers\WarehouseReceiptController;
 use App\Notifications\Presentation\Controllers\NotificationController;
+use App\Store\Presentation\Controllers\StoreCartController;
+use App\Store\Presentation\Controllers\StoreCheckoutController;
 use App\Store\Presentation\Controllers\StoreController;
 use App\Http\Controllers\LoanApplicationController;
 use App\Http\Controllers\MarketListingController;
@@ -34,6 +36,9 @@ use App\Http\Controllers\RegionalReportExportController;
 use App\Http\Controllers\FarmerAccessRequestController;
 use App\Http\Controllers\ImageVerificationController;
 use Illuminate\Support\Facades\Route;
+
+// Mobile-money provider callback: authenticated by HMAC signature, not by a user session.
+Route::post('/store/payments/webhook/simulated', [StoreCheckoutController::class, 'webhook'])->middleware('throttle:60,1');
 
 Route::post('/auth/register', [AuthController::class, 'register'])->middleware('throttle:auth');
 Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:auth');
@@ -160,8 +165,19 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/store/my-store', [StoreController::class, 'myStore'])->middleware('role:farmer,admin');
     Route::put('/store/my-store', [StoreController::class, 'updateMyStore'])->middleware('role:farmer,admin');
     Route::get('/store/orders', [StoreController::class, 'myOrders'])->middleware('role:buyer,admin,farmer');
-    Route::post('/store/orders', [StoreController::class, 'store'])->middleware('role:buyer,admin');
     Route::get('/store/orders/{id}', [StoreController::class, 'show'])->middleware('role:buyer,admin,farmer');
+
+    // Basket → checkout → mobile-money payment (orders are only created by checkout)
+    Route::middleware('role:buyer,admin')->group(function () {
+        Route::get('/store/cart', [StoreCartController::class, 'show']);
+        Route::post('/store/cart/items', [StoreCartController::class, 'addItem']);
+        Route::patch('/store/cart/items/{itemId}', [StoreCartController::class, 'updateItem'])->whereNumber('itemId');
+        Route::delete('/store/cart/items/{itemId}', [StoreCartController::class, 'removeItem'])->whereNumber('itemId');
+        Route::delete('/store/cart', [StoreCartController::class, 'clear']);
+        Route::post('/store/checkout', [StoreCheckoutController::class, 'checkout'])->middleware('throttle:20,1');
+        Route::get('/store/payments/{id}', [StoreCheckoutController::class, 'showPayment']);
+        Route::post('/store/payments/{id}/simulate', [StoreCheckoutController::class, 'simulate'])->middleware('throttle:30,1');
+    });
     Route::patch('/store/orders/{id}/status', [StoreController::class, 'updateStatus'])->middleware('role:buyer,admin,farmer');
     Route::get('/admin/store-orders', [StoreController::class, 'adminOrders'])->middleware('role:admin');
     Route::patch('/admin/store/stock/{id}', [StoreController::class, 'updateStockListing'])->middleware('role:admin');

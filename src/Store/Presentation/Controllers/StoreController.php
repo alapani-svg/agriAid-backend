@@ -4,13 +4,14 @@ namespace App\Store\Presentation\Controllers;
 
 use App\Models\Stock as EloquentStock;
 use App\Models\Store as EloquentStore;
-use App\Models\StoreOrder as EloquentStoreOrder;
+use App\Models\StorePayment;
 use App\Services\AuditLogger;
-use App\Store\Application\Services\CreateStoreOrderService;
 use App\Store\Application\Services\ListAvailableStoreStockService;
+use App\Store\Application\Services\StoreOrderLifecycleService;
+use App\Store\Domain\Exceptions\StoreOrderActionForbidden;
+use App\Store\Domain\Exceptions\StoreOrderNotFound;
 use App\Store\Domain\Repositories\StoreOrderRepositoryInterface;
 use App\Store\Domain\ValueObjects\StoreOrderStatus;
-use App\Store\Presentation\DTOs\CreateStoreOrderRequest;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -19,9 +20,9 @@ use Illuminate\Support\Facades\Storage;
 class StoreController
 {
     public function __construct(
-        private readonly CreateStoreOrderService $createStoreOrderService,
         private readonly ListAvailableStoreStockService $listAvailableStoreStockService,
         private readonly StoreOrderRepositoryInterface $storeOrderRepository,
+        private readonly StoreOrderLifecycleService $orderLifecycle,
     ) {}
 
     public function availableStock(Request $request): JsonResponse
@@ -196,26 +197,10 @@ class StoreController
             return response()->json(['error' => 'Unauthenticated'], 401);
         }
 
-        // Buyers see their own orders; farmers see orders for their stock
-        if ($user->role === 'farmer') {
-            // Find all stock owned by this farmer, then get orders for those stocks
-            $farmerStocks = EloquentStock::whereHas('harvest.farmer', function ($q) use ($user) {
-                $q->where('user_id', $user->id);
-            })->pluck('id');
-
-            $orders = EloquentStoreOrder::whereIn('stock_id', $farmerStocks)
-                ->orderByDesc('created_at')
-                ->get()
-                ->map(fn ($eloquent) => $this->storeOrderRepository->findById($eloquent->id))
-                ->filter()
-                ->toArray();
-
-            return response()->json([
-                'data' => array_map(fn ($order) => $this->toArray($order, true), $orders),
-            ]);
-        }
-
-        $orders = $this->storeOrderRepository->findByBuyerId($user->id);
+        // Farmers see the orders they sell; everyone else sees the orders they bought.
+        $orders = $user->role === 'farmer'
+            ? $this->storeOrderRepository->findBySellerUserId((string) $user->id)
+            : $this->storeOrderRepository->findByBuyerId((string) $user->id);
 
         return response()->json([
             'data' => array_map(fn ($order) => $this->toArray($order, true), $orders),
@@ -231,41 +216,11 @@ class StoreController
         ]);
     }
 
-    public function store(Request $request): JsonResponse
+    public function show(Request $request, string $id): JsonResponse
     {
-        $user = Auth::user();
-
-        if ($user === null) {
-            return response()->json(['error' => 'Unauthenticated'], 401);
-        }
-
-        $dto = CreateStoreOrderRequest::fromArray($request->all());
-        $errors = $dto->validate();
-
-        if (!empty($errors)) {
-            return response()->json(['errors' => $errors], 422);
-        }
-
         try {
-            $order = $this->createStoreOrderService->execute($dto, $user->id);
-
-            AuditLogger::log(
-                action: 'order.created',
-                category: 'store',
-                metadata: ['order_id' => $order->getId(), 'stock_id' => $order->getStockId(), 'buyer_id' => $user->id, 'quantity_kg' => $order->getQuantityKg(), 'total_amount' => $order->getTotalAmount()],
-            );
-
-            return response()->json($this->toArray($order, true), 201);
-        } catch (\Exception $e) {
-            return response()->json(['error' => $e->getMessage()], 400);
-        }
-    }
-
-    public function show(string $id): JsonResponse
-    {
-        $order = $this->storeOrderRepository->findById($id);
-
-        if ($order === null) {
+            $order = $this->orderLifecycle->findVisible($request->user(), $id);
+        } catch (StoreOrderNotFound $e) {
             return response()->json(['error' => 'Order not found'], 404);
         }
 
@@ -274,78 +229,32 @@ class StoreController
 
     public function updateStatus(Request $request, string $id): JsonResponse
     {
-        $status = $request->input('status');
-        $validStatuses = ['farmer_confirmed', 'confirmed', 'shipped', 'delivered', 'completed', 'cancelled'];
+        $target = StoreOrderStatus::tryFrom((string) $request->input('status'));
+        $settable = [StoreOrderStatus::SHIPPED, StoreOrderStatus::DELIVERED, StoreOrderStatus::COMPLETED, StoreOrderStatus::CANCELLED];
 
-        if (empty($status) || !in_array($status, $validStatuses, true)) {
-            return response()->json(['error' => 'Valid status is required (' . implode(', ', $validStatuses) . ')'], 422);
-        }
-
-        $order = $this->storeOrderRepository->findById($id);
-
-        if ($order === null) {
-            return response()->json(['error' => 'Order not found'], 404);
-        }
-
-        $user = Auth::user();
-        $isAdmin = $user !== null && $user->role === 'admin';
-        $isFarmer = $user !== null && $user->role === 'farmer';
-        $isBuyer = $user !== null && $order->getBuyerId() === $user->id;
-
-        // Permission rules:
-        // - farmer_confirmed: only the seller farmer can confirm payment received
-        // - confirmed/shipped: admin or farmer
-        // - delivered: buyer confirms receipt of goods
-        // - completed: buyer validates receipt (final confirmation)
-        // - cancelled: buyer (own pending), admin, or farmer
-        if ($status === 'farmer_confirmed') {
-            // Verify the user is the farmer who owns this stock
-            $stock = EloquentStock::with('harvest.farmer')->find($order->getStockId());
-            $orderFarmer = $stock?->harvest?->farmer;
-            if (!$isFarmer || $orderFarmer === null || $orderFarmer->user_id !== $user?->id) {
-                if (!$isAdmin) {
-                    return response()->json(['error' => 'Only the seller farmer can confirm payment receipt'], 403);
-                }
-            }
-        } elseif ($status === 'delivered' || $status === 'completed') {
-            if (!$isBuyer && !$isAdmin) {
-                return response()->json(['error' => 'Only the buyer can confirm receipt of goods'], 403);
-            }
-        } elseif ($status === 'cancelled') {
-            if (!$isBuyer && !$isAdmin && !$isFarmer) {
-                return response()->json(['error' => 'Unauthorized'], 403);
-            }
-        } else {
-            if (!$isAdmin && !$isFarmer) {
-                return response()->json(['error' => 'Only farmers and admins can update order status'], 403);
-            }
+        if ($target === null || !in_array($target, $settable, true)) {
+            return response()->json([
+                'error' => 'Valid status is required (shipped, delivered, completed, cancelled)',
+            ], 422);
         }
 
         try {
-            if ($status === 'farmer_confirmed') {
-                $order->farmerConfirm();
-            } elseif ($status === 'confirmed') {
-                $order->confirm();
-            } elseif ($status === 'shipped') {
-                $order->ship();
-            } elseif ($status === 'delivered') {
-                $order->deliver();
-            } elseif ($status === 'completed') {
-                $order->complete();
-                // On completion, mark the stock as sold
-                $this->markStockSold($order->getStockId());
-            } elseif ($status === 'cancelled') {
-                $order->cancel();
-                // On cancellation, restore the stock to in_stock
-                $this->restoreStock($order->getStockId());
-            }
-
-            $this->storeOrderRepository->save($order);
-
-            return response()->json($this->toArray($order, true));
-        } catch (\Exception $e) {
-            return response()->json(['error' => $e->getMessage()], 400);
+            $order = $this->orderLifecycle->changeStatus($request->user(), $id, $target);
+        } catch (StoreOrderNotFound $e) {
+            return response()->json(['error' => 'Order not found'], 404);
+        } catch (StoreOrderActionForbidden $e) {
+            return response()->json(['error' => $e->getMessage()], 403);
+        } catch (\DomainException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
         }
+
+        AuditLogger::log(
+            action: 'store.order.status_changed',
+            category: 'store',
+            metadata: ['order_id' => $order->getId(), 'status' => $order->getStatus()->value, 'by' => $request->user()->id],
+        );
+
+        return response()->json($this->toArray($order, true));
     }
 
     public function updateStockListing(Request $request, string $id): JsonResponse
@@ -701,30 +610,6 @@ class StoreController
     }
 
     /**
-     * Mark stock as sold (called when an order completes).
-     */
-    private function markStockSold(string $stockId): void
-    {
-        $stock = EloquentStock::find($stockId);
-        if ($stock !== null) {
-            $stock->status = 'sold';
-            $stock->save();
-        }
-    }
-
-    /**
-     * Restore stock to in_stock when an order is cancelled.
-     */
-    private function restoreStock(string $stockId): void
-    {
-        $stock = EloquentStock::find($stockId);
-        if ($stock !== null && $stock->status === 'reserved') {
-            $stock->status = 'in_stock';
-            $stock->save();
-        }
-    }
-
-    /**
      * @return array<string, mixed>
      */
     private function storeToArray(EloquentStore $store, array $produce): array
@@ -753,8 +638,10 @@ class StoreController
     {
         $data = [
             'id' => $order->getId(),
+            'checkout_id' => $order->getCheckoutId(),
             'stock_id' => $order->getStockId(),
             'buyer_id' => $order->getBuyerId(),
+            'seller_user_id' => $order->getSellerUserId(),
             'quantity_kg' => $order->getQuantityKg(),
             'price_per_kg' => $order->getPricePerKg(),
             'total_amount' => $order->getTotalAmount(),
@@ -771,11 +658,11 @@ class StoreController
 
         if ($includeDetails) {
             // Enrich with stock + seller info
-            $stock = EloquentStock::with(['harvest.farmer.user', 'warehouse'])->find($order->getStockId());
+            $stock = EloquentStock::with(['seller.user', 'harvest.farmer.user', 'warehouse'])->find($order->getStockId());
             if ($stock !== null) {
                 $photoPath = $stock->photo_path ?: $stock->harvest?->photo_path;
                 $photoUrl = $photoPath ? Storage::disk('public')->url($photoPath) : null;
-                $farmer = $stock->harvest?->farmer;
+                $farmer = $stock->seller ?? $stock->harvest?->farmer;
 
                 $data['stock'] = [
                     'crop_type' => $stock->crop_type,
@@ -800,6 +687,16 @@ class StoreController
                 'name' => $buyer?->name ?? 'Unknown',
                 'email' => $buyer?->email,
                 'phone' => $buyer?->phone,
+            ];
+
+            $payment = $order->getCheckoutId() !== null
+                ? StorePayment::query()->where('checkout_id', $order->getCheckoutId())->first()
+                : null;
+            $data['payment'] = $payment === null ? null : [
+                'id' => $payment->id,
+                'status' => $payment->status,
+                'method' => $payment->method,
+                'paid_at' => $payment->paid_at?->toIso8601String(),
             ];
         }
 

@@ -15,7 +15,7 @@ final class Stock extends AggregateRoot
 {
     private function __construct(
         private readonly string $id,
-        private string $warehouseId,
+        private ?string $warehouseId,
         private ?string $harvestId,
         private CropType $cropType,
         private float $quantityKg,
@@ -32,9 +32,13 @@ final class Stock extends AggregateRoot
         private string $verificationStatus = 'unavailable',
     ) {}
 
+    /**
+     * Marketplace listings are sold directly from a farmer's store and are never
+     * admitted to a warehouse, so $warehouseId is null for those.
+     */
     public static function create(
         string $id,
-        string $warehouseId,
+        ?string $warehouseId,
         ?string $harvestId,
         CropType $cropType,
         float $quantityKg,
@@ -132,7 +136,7 @@ final class Stock extends AggregateRoot
         return $this->id;
     }
 
-    public function getWarehouseId(): string
+    public function getWarehouseId(): ?string
     {
         return $this->warehouseId;
     }

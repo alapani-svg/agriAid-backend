@@ -5,11 +5,30 @@ namespace App\Farm\Domain\ValueObjects;
 final readonly class CropType
 {
     private const VALID_CROPS = [
-        'maize', 'rice', 'cassava', 'yam', 'plantain',
-        'beans', 'groundnuts', 'soybean', 'soybeans', 'cocoa', 'coffee',
-        'palm_oil', 'rubber', 'banana', 'tomato', 'onion',
-        'pepper', 'cucumber', 'vegetables', 'fruits', 'sorghum', 'millet',
-        'sweet_potato', 'irish_potato', 'watermelon', 'papaya', 'cabbage'
+        // Cereals & grains
+        'maize', 'rice', 'sorghum', 'millet', 'wheat', 'barley', 'sesame',
+
+        // Roots & tubers
+        'cassava', 'yam', 'sweet_potato', 'irish_potato', 'potato',
+
+        // Legumes & oilseeds
+        'beans', 'groundnut', 'groundnuts', 'soybean', 'soybeans', 'cowpea',
+        'sunflower', 'cotton',
+
+        // Tree & cash crops
+        'cocoa', 'coffee', 'rubber', 'palm_oil', 'palm_kernel', 'cashew',
+        'macadamia', 'shea_nut',
+
+        // Fruits
+        'banana', 'plantain', 'watermelon', 'papaya', 'pineapple', 'mango',
+        'avocado', 'fruits',
+
+        // Vegetables
+        'tomato', 'onion', 'pepper', 'cucumber', 'cabbage', 'carrot', 'lettuce',
+        'okra', 'eggplant', 'garlic', 'ginger', 'pumpkin', 'vegetables',
+
+        // Other produce traded on the platform
+        'honey', 'dried_fish',
     ];
 
     private function __construct(

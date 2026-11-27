@@ -4,9 +4,8 @@ namespace App\Store\Domain\ValueObjects;
 
 enum StoreOrderStatus: string
 {
-    case PENDING = 'pending';
-    case FARMER_CONFIRMED = 'farmer_confirmed';
-    case CONFIRMED = 'confirmed';
+    case PENDING_PAYMENT = 'pending_payment';
+    case PAID = 'paid';
     case SHIPPED = 'shipped';
     case DELIVERED = 'delivered';
     case COMPLETED = 'completed';
@@ -26,10 +25,9 @@ enum StoreOrderStatus: string
     public function nextValidStatuses(): array
     {
         return match ($this) {
-            self::PENDING => [self::FARMER_CONFIRMED, self::CANCELLED],
-            self::FARMER_CONFIRMED => [self::CONFIRMED, self::CANCELLED],
-            self::CONFIRMED => [self::SHIPPED, self::CANCELLED],
-            self::SHIPPED => [self::DELIVERED, self::CANCELLED],
+            self::PENDING_PAYMENT => [self::PAID, self::CANCELLED],
+            self::PAID => [self::SHIPPED, self::CANCELLED],
+            self::SHIPPED => [self::DELIVERED],
             self::DELIVERED => [self::COMPLETED],
             self::COMPLETED, self::CANCELLED => [],
         };

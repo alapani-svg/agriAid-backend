@@ -12,6 +12,12 @@ interface StoreOrderRepositoryInterface
 
     public function findByBuyerId(string $buyerId): array;
 
+    /** @return StoreOrder[] orders where this user is the selling farmer */
+    public function findBySellerUserId(string $sellerUserId): array;
+
+    /** @return StoreOrder[] orders paid together in one checkout */
+    public function findByCheckoutId(string $checkoutId): array;
+
     public function findByStockId(string $stockId): array;
 
     public function findAll(): array;

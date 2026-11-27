@@ -41,4 +41,13 @@ return [
         'vision_model' => env('OPENAI_VISION_MODEL', 'gpt-4o-mini'),
     ],
 
+    // Store checkout payments (MTN MoMo / Orange Money). "simulated" moves no money.
+    'mobile_money' => [
+        'driver' => env('MOBILE_MONEY_DRIVER', 'simulated'),
+        // HMAC secret for provider callbacks; the webhook refuses all calls while unset.
+        'webhook_secret' => env('MOBILE_MONEY_WEBHOOK_SECRET'),
+        // Minutes a buyer has to approve the payment before the goods are released.
+        'payment_window_minutes' => (int) env('MOBILE_MONEY_PAYMENT_WINDOW_MINUTES', 15),
+    ],
+
 ];

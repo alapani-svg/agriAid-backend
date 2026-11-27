@@ -33,7 +33,8 @@ use App\Notifications\Application\Services\NotificationApplicationService;
 use App\Warehouse\Application\Services\WarehouseCapacityAlertService;
 use App\Store\Domain\Repositories\StoreOrderRepositoryInterface;
 use App\Store\Infrastructure\Persistence\EloquentStoreOrderRepository;
-use App\Store\Application\Services\CreateStoreOrderService;
+use App\Store\Application\Payments\MobileMoneyGateway;
+use App\Store\Application\Payments\SimulatedMobileMoneyGateway;
 use App\Store\Application\Services\ListAvailableStoreStockService;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
@@ -90,8 +91,18 @@ class AppServiceProvider extends ServiceProvider
 
         // Store / marketplace
         $this->app->bind(StoreOrderRepositoryInterface::class, EloquentStoreOrderRepository::class);
-        $this->app->singleton(CreateStoreOrderService::class);
         $this->app->singleton(ListAvailableStoreStockService::class);
+
+        // Mobile-money payments. Only the simulated driver exists today; a real provider
+        // (MTN MoMo, Orange Money, an aggregator) plugs in here behind the same interface.
+        $this->app->bind(MobileMoneyGateway::class, function () {
+            $driver = config('services.mobile_money.driver');
+            if ($driver !== 'simulated') {
+                throw new \RuntimeException("Unsupported MOBILE_MONEY_DRIVER '{$driver}'");
+            }
+
+            return new SimulatedMobileMoneyGateway();
+        });
     }
 
     /**

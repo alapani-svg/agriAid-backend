@@ -7,14 +7,16 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class StoreOrder extends Model
 {
-    public const STATUSES = ['pending', 'confirmed', 'shipped', 'delivered', 'completed', 'cancelled'];
+    public const STATUSES = ['pending_payment', 'paid', 'shipped', 'delivered', 'completed', 'cancelled'];
 
     public $incrementing = false;
 
     protected $keyType = 'string';
 
     protected $fillable = [
+        'checkout_id',
         'stock_id',
+        'seller_user_id',
         'buyer_id',
         'quantity_kg',
         'price_per_kg',
